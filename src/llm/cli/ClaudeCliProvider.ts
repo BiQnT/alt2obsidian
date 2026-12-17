@@ -49,6 +49,15 @@ export interface ClaudeArgsInput {
 /** The streaming flag; used only when the CLI's help lists it (OPTIONAL_CLI_FEATURES). */
 export const PARTIAL_MESSAGES_FLAG = "--include-partial-messages";
 
+/**
+ * With the streaming flag every call prints while the model thinks and
+ * writes, so the per-call time limits silence, and a call that keeps
+ * printing may run this many times longer before it is stopped. A long
+ * batch that is still being written is then not thrown away and asked for
+ * again in halves (it was: 300 s lost per batch on a slow model or effort).
+ */
+export const ACTIVE_TIMEOUT_FACTOR = 4;
+
 export function buildClaudeArgs(input: ClaudeArgsInput): string[] {
   const args = [
     "-p",
@@ -242,17 +251,21 @@ export class ClaudeCliProvider extends CliProviderBase {
 
   protected async invoke(call: CliCall): Promise<CliCallResult> {
     const onDelta = call.onDelta;
-    const stream = !!onDelta && (this.config.features ?? []).includes(PARTIAL_MESSAGES_FLAG);
+    const canStream = (this.config.features ?? []).includes(PARTIAL_MESSAGES_FLAG);
+    const stream = !!onDelta && canStream;
     /** Some text of the current message has arrived. */
     let started = false;
-    const args = buildClaudeArgs({ model: this.config.model, effort: this.config.effort, systemPrompt: call.systemPrompt, partialMessages: stream });
+    // Every call streams when the CLI can: its output shows the call is alive (see ACTIVE_TIMEOUT_FACTOR).
+    const args = buildClaudeArgs({ model: this.config.model, effort: this.config.effort, systemPrompt: call.systemPrompt, partialMessages: canStream });
+    const perCallMs = Math.round(this.config.timeoutMs * Math.max(1, call.timeoutScale ?? 1));
     try {
       const out = await runCli({
         bin: this.config.bin,
         args,
         input: buildClaudeInput(call),
         cwd: this.config.workDir,
-        timeoutMs: Math.round(this.config.timeoutMs * Math.max(1, call.timeoutScale ?? 1)),
+        timeoutMs: canStream ? perCallMs * ACTIVE_TIMEOUT_FACTOR : perCallMs,
+        idleTimeoutMs: canStream ? perCallMs : undefined,
         signal: call.signal,
         onStdoutLine: stream
           ? (line) => {

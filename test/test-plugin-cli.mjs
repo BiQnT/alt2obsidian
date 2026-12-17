@@ -164,6 +164,7 @@ const pdfStub = {
   // A 3-byte "PDF" has no readable page (an unreadable Alt file).
   analyzeForPrep: async (data) => (data?.byteLength === 3 ? { layouts: [], grays: [] } : { layouts: TEXTS.map((text) => ({ text, boxes: [] })), grays: TEXTS.map((_, i) => grayFor(i)) }),
   renderPageJpeg: async (_d, page) => ({ pageNum: page, mimeType: "image/png", base64: PNG_1PX }),
+  openJpegRenderer: () => ({ render: async (page) => ({ pageNum: page, mimeType: "image/png", base64: PNG_1PX }), close: async () => undefined }),
   extractLectureMaterialContext: async () => null,
   getPageTexts: async () => TEXTS,
   getPageLayouts: async () => TEXTS.map((text) => ({ text, boxes: [] })),

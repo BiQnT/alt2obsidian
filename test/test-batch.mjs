@@ -189,6 +189,48 @@ assert.ok(res.slides[1].meta && m.parseSlideMeta(res.slides[1].meta).gist === "�
     m.removeJobDir(job2);
     s2.cleanup();
   }
+  // After one timeout the later batches go in halves from the start: the wait is paid once, not per batch.
+  const s3 = fakeSession("hangbig:2");
+  const job3 = m.createJobDir();
+  try {
+    const res = await new m.BatchCommentaryGenerator(provider(m.ClaudeCliProvider, FAKE_CLAUDE, job3, new m.UsageTracker(), { timeoutMs: 800 })).generate({ plan, context, renderImage });
+    const sent = s3.calls().map(pagesOf).filter((p) => p.length > 0);
+    assert.deepEqual(sent[0], [2, 3, 4, 5]);
+    assert.ok(sent.slice(1).every((p) => p.length <= 2), `no batch over 2 slides after the timeout: ${JSON.stringify(sent)}`);
+    assert.equal(res.errors.length, 0);
+    assert.equal(res.generatedCount, plan.slides.filter((x) => x.mode === "llm").length);
+    console.log("PASS: after a timed-out batch the later batches are sent in halves");
+  } finally {
+    m.removeJobDir(job3);
+    s3.cleanup();
+  }
+  // A call that keeps streaming outlives the per-call time; a silent one is stopped at it.
+  const s4 = fakeSession("slowstream:1800");
+  const job4 = m.createJobDir();
+  try {
+    const one = { ...plan, batches: plan.batches.slice(0, 1) };
+    const res = await new m.BatchCommentaryGenerator(provider(m.ClaudeCliProvider, FAKE_CLAUDE, job4, new m.UsageTracker(), { timeoutMs: 800, features: ["--include-partial-messages"] })).generate({ plan: one, context, renderImage });
+    assert.deepEqual(s4.calls().map(pagesOf), [[2, 3, 4, 5]]);
+    assert.ok(s4.calls()[0].argv.includes("--include-partial-messages"));
+    assert.equal(res.generatedCount, 4);
+    console.log("PASS: a streaming call past the per-call time is not cut off");
+  } finally {
+    m.removeJobDir(job4);
+    s4.cleanup();
+  }
+  const s5 = fakeSession("hang");
+  const job5 = m.createJobDir();
+  try {
+    const one = { ...plan, batches: [{ pages: [2], hasImages: false }] };
+    const t0 = Date.now();
+    const res = await new m.BatchCommentaryGenerator(provider(m.ClaudeCliProvider, FAKE_CLAUDE, job5, new m.UsageTracker(), { timeoutMs: 800, features: ["--include-partial-messages"] })).generate({ plan: one, context, renderImage });
+    assert.ok(/동안 응답이 없어 중단/.test(res.errors.find((e) => e.slideNum === 2)?.reason ?? ""), JSON.stringify(res.errors));
+    assert.ok(Date.now() - t0 < 800 * 3, "stopped at the silence limit, not at the upper bound");
+    console.log("PASS: a silent streaming call is stopped at the per-call time");
+  } finally {
+    m.removeJobDir(job5);
+    s5.cleanup();
+  }
   // Everything hangs: batch, then its first half time out, which is 2 failures in a row: stop.
   const s = fakeSession("hang");
   const job = m.createJobDir();

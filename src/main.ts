@@ -1688,7 +1688,8 @@ export default class Alt2ObsPlugin extends Plugin {
         if (alignment.llmChanged > 0) plan = withTranscriptChunks(plan, alignment.chunks, settings.generation.transcriptCapChars);
       }
 
-      const pdfProcessor = this.pdfProcessor!;
+      // One open document for every slide image of the run.
+      const jpegs = this.pdfProcessor!.openJpegRenderer(pdfData);
       const run = await runBatchedLecture({
         plan,
         context: prepared.context,
@@ -1697,11 +1698,11 @@ export default class Alt2ObsPlugin extends Plugin {
         altSummary: altData.summary,
         commentaryLlm,
         conceptLlm,
-        renderImage: (page) => pdfProcessor.renderPageJpeg(pdfData, page),
+        renderImage: (page) => jpegs.render(page),
         signal,
         onStep: hooks.onStep,
         onBatch: hooks.onBatch,
-      });
+      }).finally(() => jpegs.close());
       if (signal.aborted) throw new CliRunError("aborted", "취소되었습니다");
       // Nothing generated at all: keep the existing note as it is (review H1).
       const llmSlides = plan.slides.filter((s) => s.mode === "llm").length;

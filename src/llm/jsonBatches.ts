@@ -6,7 +6,11 @@
 // - An answer that is not parsable JSON counts as every item invalid (the
 //   same one-time retry), not as a failed call.
 // - A failed call (the CLI process failed) is not repeated as is; a
-//   timed-out call of several items is tried once more in two halves.
+//   timed-out call of several items is tried once more in two halves, and
+//   every later batch of the run is then sent in two halves from the start
+//   (a batch size that timed out once would cost the whole wait again for
+//   each batch after it). A call stopped for silence does not halve the
+//   later batches: a smaller batch does not make a stalled CLI answer.
 // - A fatal error (missing CLI, not logged in, usage limit) or two failed
 //   calls in a row stop the run; the remaining items get the stop reason.
 
@@ -53,7 +57,7 @@ export async function runJsonBatches<I, K, V>(opts: JsonBatchOptions<I, K, V>): 
   let consecutiveCallFailures = 0;
   const total = opts.batches.length;
 
-  type CallResult = { kind: "ok"; invalid: Map<K, string> } | { kind: "failed"; timeout: boolean };
+  type CallResult = { kind: "ok"; invalid: Map<K, string> } | { kind: "failed"; timeout: boolean; idle: boolean };
   const runCall = async (items: I[]): Promise<CallResult> => {
     calls.push(items.map(opts.key));
     let raw: unknown;
@@ -76,7 +80,7 @@ export async function runJsonBatches<I, K, V>(opts: JsonBatchOptions<I, K, V>): 
       } else if (consecutiveCallFailures >= MAX_CONSECUTIVE_CALL_FAILURES) {
         stopReason = `호출이 ${MAX_CONSECUTIVE_CALL_FAILURES}번 연속 실패해 남은 ${opts.unitObject} 중단했습니다: ${msg}`;
       }
-      return { kind: "failed", timeout: e.kind === "timeout" };
+      return { kind: "failed", timeout: e.kind === "timeout", idle: e.idle };
     }
     consecutiveCallFailures = 0;
     const { ok, failed } = opts.check(raw, items);
@@ -99,6 +103,20 @@ export async function runJsonBatches<I, K, V>(opts: JsonBatchOptions<I, K, V>): 
     if (retry.kind === "ok") record(retry.invalid);
   };
 
+  const runHalves = async (items: I[], batch: number) => {
+    const mid = Math.ceil(items.length / 2);
+    for (const half of [items.slice(0, mid), items.slice(mid)]) {
+      if (stopReason) {
+        for (const it of half) failures.set(opts.key(it), stopReason);
+        continue;
+      }
+      const r = await runCall(half);
+      if (r.kind === "ok") await retryInvalid(half, r.invalid, batch);
+    }
+  };
+  /** A batch timed out: the batches after it go in two halves from the start. */
+  let halveAhead = false;
+
   for (let b = 0; b < total; b++) {
     const items = opts.batches[b];
     if (stopReason) {
@@ -106,21 +124,18 @@ export async function runJsonBatches<I, K, V>(opts: JsonBatchOptions<I, K, V>): 
       continue;
     }
     opts.onProgress?.({ batch: b + 1, batches: total, done: done.size, retry: false });
+    if (halveAhead && items.length > 1) {
+      await runHalves(items, b + 1);
+      continue;
+    }
     const first = await runCall(items);
     if (first.kind === "ok") {
       await retryInvalid(items, first.invalid, b + 1);
     } else if (first.timeout && items.length > 1 && !stopReason) {
       // A timed-out batch is tried once more in two halves.
+      halveAhead = !first.idle;
       opts.onProgress?.({ batch: b + 1, batches: total, done: done.size, retry: true });
-      const mid = Math.ceil(items.length / 2);
-      for (const half of [items.slice(0, mid), items.slice(mid)]) {
-        if (stopReason) {
-          for (const it of half) failures.set(opts.key(it), stopReason);
-          continue;
-        }
-        const r = await runCall(half);
-        if (r.kind === "ok") await retryInvalid(half, r.invalid, b + 1);
-      }
+      await runHalves(items, b + 1);
     }
   }
   opts.onProgress?.({ batch: total, batches: total, done: done.size, retry: false });
