@@ -2,6 +2,13 @@
 
 Condensed history of Alt2Obs (named Alt2Obsidian before 2.0.0). Release notes and files are on [GitHub releases](https://github.com/BiQnT/alt2obsidian/releases); the betas 2.0.0-beta.1 to beta.4 and beta.6 had no release of their own. Design decisions and measurements are in the [2.0 spec](docs/specs/2.0.0-spec.md) (Korean).
 
+## 2.1.2 (2026-12-17)
+
+- **New Alt lectures appear without reopening the sidebar.** The note list was read only when the sidebar opened, so a lecture recorded or uploaded afterwards was missing. There is now a refresh button next to the status chip and a command, **Refresh Alt note list**, and the list is read again when you come back to the Obsidian window or bring the sidebar forward (once the last read is 15 seconds old; not during an import). An automatic refresh keeps a subject you are typing, and a failed one keeps the list.
+- **A long import no longer redoes work it was about to finish.** A call that ran past the per-call time (300 seconds by default) was stopped, thrown away and asked for again in two halves, for every batch of a slow lecture. With a Claude Code CLI that has `--include-partial-messages`, a call that is still thinking or writing is now left alone: the time limits silence, and a call that keeps printing may run up to 4 times longer. After a call does run out of time, the remaining batches are sent in halves from the start. The headless benchmark on the same pipeline is linear in the slide count (19 slides in 85 s, 59 slides in 190 s with Sonnet at medium effort).
+- Slide images of an import are rendered from one open PDF instead of opening it once per image.
+- The user guides and the **CLI 호출 제한 시간** setting describe the new behaviour.
+
 ## 2.1.1 (2026-11-10)
 
 - **Alt 0.19.0 and later work again.** Alt 0.19.0 removed the local API's note routes, so the note list failed with HTTP 404; their replacement answers only Alt Pro accounts. With such an Alt running, the plugin now reads the private copy of Alt's database instead, and the status reads **Alt 실행 중 · DB 읽기 (v0.21.0)**. The API token is neither read nor sent to it. Alt 0.18 and older keep the local API. Checked with Alt 0.21.0: the same note list and lecture contents as Alt 0.18.0 over the API.
