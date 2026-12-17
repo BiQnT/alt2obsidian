@@ -11,6 +11,8 @@
 //                     crash | loggedout | hangbig:<n> (hang when the batch has more than n slides) |
 //                     dropsection:<n> | dropsectionalways:<n> (transcript section summaries) |
 //                     streamhang (claude with --include-partial-messages: two text pieces, then hang) |
+//                     slowstream:<ms> (claude with --include-partial-messages: a thinking piece every 100 ms
+//                     for <ms>, then the answer; without the flag, silent for <ms>, then the answer) |
 //                     streamretry (two text pieces of a first try, then a new message_start and the answer) |
 //                     brieffail (the lecture brief's AI call crashes) | briefcopy (its answer also copies a
 //                     candidate, names a slide past the deck and a time past the lecture)
@@ -346,7 +348,17 @@ function runClaude() {
     process.stderr.write("internal error\n");
     process.exit(3);
   }
-  if (flags["--include-partial-messages"] && (notion || schema)) fail("--include-partial-messages is only for streamed text calls");
+  const slow = ms.find((x) => x.startsWith("slowstream:"));
+  if (slow) {
+    const until = Date.now() + Number(slow.split(":")[1]);
+    const nap = new Int32Array(new SharedArrayBuffer(4));
+    while (Date.now() < until) {
+      if (flags["--include-partial-messages"]) emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "생각 중" } } });
+      Atomics.wait(nap, 0, 0, 100);
+    }
+  }
+  // Every provider call streams when the CLI can (its output shows it is alive); the Notion fetch does not.
+  if (flags["--include-partial-messages"] && notion) fail("--include-partial-messages is not for the Notion fetch");
   const a = answer(stdin, schema);
   if (notion) for (const ev of notionEvents(flags["--allowedTools"], stdin)) emit(ev);
   const text = notion

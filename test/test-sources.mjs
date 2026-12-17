@@ -272,6 +272,20 @@ try {
     writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
     writer.prepare("INSERT INTO lecture_notes (id, folder_id, title, lecture_date, type) VALUES ('n5', 'f1', 'only in the WAL', '2026-06-02', 'slide')").run();
     const before = { db: fileHash(store), wal: fileHash(`${store}-wal`), mtime: statSync(store).mtimeMs };
+    // The store's stamp: the same while nothing is written, another after a write to the WAL.
+    const stamp = m.altStoreStamp(ud);
+    assert.ok(stamp.startsWith(store) && stamp === m.altStoreStamp(ud), "the stamp names the best store and is stable");
+    assert.equal(m.altStoreStamp(join(root, "no-such-alt")), "", "no store: no stamp");
+    {
+      const { ud: ud2, store: store2 } = makeUserData("db-stamp");
+      const w = new DatabaseSync(store2);
+      w.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+      const s1 = m.altStoreStamp(ud2);
+      w.prepare("INSERT INTO lecture_notes (id, folder_id, title, lecture_date, type) VALUES ('n9', 'f1', 'new', '2026-06-03', 'slide')").run();
+      assert.notEqual(m.altStoreStamp(ud2), s1, "a write changes the stamp");
+      w.close();
+    }
+    console.log("PASS: altStoreStamp is stable without writes and changes with one");
     assert.deepEqual(
       m.dbCandidates(ud).map((c) => [c.path.split("/").pop(), c.accountId]),
       [[store.split("/").pop(), "user-123"], ["lecture_notes.db", undefined]],

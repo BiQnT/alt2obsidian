@@ -30,6 +30,9 @@ P.createSpan = function (o) { return this.createEl("span", o); };
 P.empty = function () { this.innerHTML = ""; };
 P.setText = function (t) { this.textContent = t; };
 P.hide = function () { this.style.display = "none"; };
+P.isShown = function () { return !!this.offsetParent; };
+P.onWindowMigrated = function () { return () => {}; };
+if (!("win" in P)) Object.defineProperty(P, "win", { get() { return window; } });
 P.show = function () { this.style.display = ""; };
 P.toggle = function (on) { this.style.display = on ? "" : "none"; };
 P.addClass = function (c) { this.classList.add(c); };
@@ -75,6 +78,7 @@ export class ItemView {
     this.titleEl.setText(this.getDisplayText());
   }
   registerEvent() {}
+  register() {}
   registerDomEvent(el, type, cb, opts) { el.addEventListener(type, cb, opts); }
   async setState() {}
 }

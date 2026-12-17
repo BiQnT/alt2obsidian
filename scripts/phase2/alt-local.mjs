@@ -705,6 +705,7 @@ var AltLocalApiSource = class _AltLocalApiSource {
     this.pathMemo = /* @__PURE__ */ new Map();
     /** Set on a connection or ownership failure: the caller should connect again. */
     this.failed = false;
+    this.closed = false;
     this.openPathDb = opts.openPathDb;
     this.verifyOwner = opts.verifyOwner;
     this.ownerPid = opts.ownerPid ?? null;
@@ -832,7 +833,7 @@ var AltLocalApiSource = class _AltLocalApiSource {
   async componentsWithPaths(id) {
     const components = await this.components(id);
     const slides = pickSlides(components);
-    if (slides && !slides.file_path && slides.file_ref_id && this.openPathDb) {
+    if (slides && !slides.file_path && slides.file_ref_id && this.openPathDb && !this.closed) {
       if (!this.pathMemo.has(id)) {
         let path = null;
         try {
@@ -852,6 +853,7 @@ var AltLocalApiSource = class _AltLocalApiSource {
     return detailsFromComponents(await this.componentsWithPaths(id));
   }
   close() {
+    this.closed = true;
     this.pathDb?.close?.();
     this.pathDb = null;
   }

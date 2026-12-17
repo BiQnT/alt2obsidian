@@ -142,6 +142,16 @@ assert.equal(resolved.compared, 1);
 assert.deepEqual(at("resolved again"), { vault: resolved.vault, details: resolved.details, compared: 1, listNotes: resolved.listNotes }, "nothing changed since: nothing read");
 console.log("PASS: sidebar restored before the cache had the imported lecture: 새 노트 turns into 가져옴 once its metadata arrives and the cache is resolved, without listing Alt again; unrelated metadata reads nothing");
 
+// ---- the list is read again: the refresh button, and the window's focus when the last read is old ----
+const refreshed = at("refresh");
+assert.equal(refreshed.label, "Alt 노트 목록 새로고침");
+assert.equal(refreshed.afterFocus, refreshed.clicked, "a focus right after a refresh reads nothing");
+assert.deepEqual(refreshed.chips, { L5: "가져옴", L6: "새 노트" }, "the statuses after the refreshes");
+console.log("PASS: the refresh button lists Alt again; the window's focus does too, but not right after a refresh");
+
+assert.deepEqual(at("automatic refresh"), { sameField: true, focused: true, value: "CSED3", sameRow: true, unchangedStore: 0, afterFailure: { items: 2, sameField: true } });
+console.log("PASS: an automatic refresh keeps the subject field being typed and the list rows; a failed one keeps the list; an unchanged database store is not copied again");
+
 // ---- the import's estimate panel belongs to the import tabs ----
 assert.deepEqual(at("local"), { importPanel: true, importText: true, verifyEstimate: false, verifyInputs: false }, "the import estimate in the list tab");
 assert.deepEqual(at("verify"), { importPanel: false, importText: true, verifyEstimate: false, verifyInputs: true }, "not under the verification inputs");

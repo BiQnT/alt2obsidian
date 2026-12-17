@@ -198,30 +198,63 @@ export class PdfProcessor {
     longEdge = 1024,
     quality = 0.8
   ): Promise<ImageInput | null> {
+    const renderer = this.openJpegRenderer(pdfData);
     try {
-      const pdf = await pdfjsLib.getDocument({ data: pdfData.slice(0) }).promise;
-      try {
-        const page = await pdf.getPage(pageNum);
-        const base = page.getViewport({ scale: 1 });
-        const viewport = page.getViewport({ scale: longEdge / Math.max(base.width, base.height) });
-        const canvas = createEl("canvas");
-        canvas.width = Math.round(viewport.width);
-        canvas.height = Math.round(viewport.height);
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return null;
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport }).promise;
-        const base64 = canvas.toDataURL("image/jpeg", quality).replace(/^data:image\/jpeg;base64,/, "");
-        canvas.width = 0;
-        canvas.height = 0;
-        return { pageNum, mimeType: "image/jpeg", base64 };
-      } finally {
-        await pdf.destroy();
-      }
-    } catch (e) {
-      console.warn(`[Alt2Obs] JPEG render failed for page ${pageNum}:`, e);
-      return null;
+      return await renderer.render(pageNum, longEdge, quality);
+    } finally {
+      await renderer.close();
     }
+  }
+
+  /**
+   * JPEG renders of several pages from one open document: an import sends
+   * an image for many slides, and opening the PDF (a copy of its bytes, a
+   * parse and a worker) once per image grew with images times file size.
+   * The document opens at the first render; `close` releases it.
+   */
+  openJpegRenderer(pdfData: ArrayBuffer): { render(pageNum: number, longEdge?: number, quality?: number): Promise<ImageInput | null>; close(): Promise<void> } {
+    let opening: Promise<pdfjsLib.PDFDocumentProxy> | null = null;
+    let closed = false;
+    return {
+      render: async (pageNum, longEdge = 1024, quality = 0.8) => {
+        if (closed) return null;
+        let page: pdfjsLib.PDFPageProxy | null = null;
+        try {
+          opening ??= pdfjsLib.getDocument({ data: pdfData.slice(0) }).promise;
+          const pdf = await opening;
+          page = await pdf.getPage(pageNum);
+          const base = page.getViewport({ scale: 1 });
+          const viewport = page.getViewport({ scale: longEdge / Math.max(base.width, base.height) });
+          const canvas = createEl("canvas");
+          canvas.width = Math.round(viewport.width);
+          canvas.height = Math.round(viewport.height);
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return null;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const base64 = canvas.toDataURL("image/jpeg", quality).replace(/^data:image\/jpeg;base64,/, "");
+          canvas.width = 0;
+          canvas.height = 0;
+          return { pageNum, mimeType: "image/jpeg", base64 };
+        } catch (e) {
+          console.warn(`[Alt2Obs] JPEG render failed for page ${pageNum}:`, e);
+          return null;
+        } finally {
+          // The document stays open for the run: let this page's decoded images go now.
+          page?.cleanup();
+        }
+      },
+      close: async () => {
+        closed = true;
+        const pending = opening;
+        opening = null;
+        try {
+          await (await pending)?.destroy();
+        } catch {
+          // never opened
+        }
+      },
+    };
   }
 }

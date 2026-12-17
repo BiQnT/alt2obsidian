@@ -35,6 +35,8 @@ export type CliFailureKind = "not-found" | "spawn" | "timeout" | "aborted" | "ex
 export class CliRunError extends Error {
   /** Error text from the CLI's own error field (result event, turn.failed), never model output. */
   cliError = "";
+  /** A timeout from silence (`idleTimeoutMs`), not from the call's total time. */
+  idle = false;
 
   constructor(
     public kind: CliFailureKind,
@@ -62,6 +64,12 @@ export interface CliRunRequest {
   input?: string;
   cwd?: string;
   timeoutMs?: number;
+  /**
+   * Stop when stdout stays silent this long. With it, `timeoutMs` is only
+   * the upper bound of a call that keeps printing (a streamed answer still
+   * being written is not cut off at the per-call time).
+   */
+  idleTimeoutMs?: number;
   signal?: AbortSignal;
   /** Extra environment variables on top of process.env. */
   env?: Record<string, string>;
@@ -215,7 +223,9 @@ function killTree(child: { pid?: number; kill(signal?: NodeJS.Signals): boolean 
  * prefer-window-timers rule), Node's where there is no window (the Node
  * test suite).
  */
-function later(fn: () => void, ms: number): () => void {
+function later(fn: () => void, wait: number): () => void {
+  // A delay past 2^31-1 ms fires at once in Node and Chromium.
+  const ms = Math.min(wait, 2_147_483_647);
   if (typeof window === "undefined") {
     const t = timers.setTimeout(fn, ms);
     return () => timers.clearTimeout(t);
@@ -295,9 +305,32 @@ export function runCli(req: CliRunRequest): Promise<CliRunOutput> {
       }, KILL_GRACE_MS * 2);
     };
     const cancelTimeout = later(
-      () => terminate(new CliRunError("timeout", `${Math.round(timeoutMs / 1000)}초 안에 응답이 없어 중단했습니다`, stderr, stdout)),
+      () =>
+        terminate(
+          new CliRunError(
+            "timeout",
+            idleMs ? `응답이 ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않아 중단했습니다` : `${Math.round(timeoutMs / 1000)}초 안에 응답이 없어 중단했습니다`,
+            stderr,
+            stdout
+          )
+        ),
       timeoutMs
     );
+    // Silence check: one timer, set again for what is left when output arrived meanwhile.
+    const idleMs = req.idleTimeoutMs && req.idleTimeoutMs > 0 ? req.idleTimeoutMs : 0;
+    let lastOutput = performance.now();
+    let cancelIdle: (() => void) | null = null;
+    const watchIdle = (wait: number) => {
+      cancelIdle = later(() => {
+        const quiet = performance.now() - lastOutput;
+        if (quiet >= idleMs) {
+          const err = new CliRunError("timeout", `${Math.round(idleMs / 1000)}초 동안 응답이 없어 중단했습니다`, stderr, stdout);
+          err.idle = true;
+          terminate(err);
+        } else watchIdle(idleMs - quiet);
+      }, wait);
+    };
+    if (idleMs) watchIdle(idleMs);
     const onAbort = () => terminate(new CliRunError("aborted", "취소되었습니다", stderr, stdout));
     req.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -305,6 +338,7 @@ export function runCli(req: CliRunRequest): Promise<CliRunOutput> {
       if (settled) return;
       settled = true;
       cancelTimeout();
+      cancelIdle?.();
       cancelKill?.();
       cancelGiveUp?.();
       req.signal?.removeEventListener("abort", onAbort);
@@ -314,6 +348,7 @@ export function runCli(req: CliRunRequest): Promise<CliRunOutput> {
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
+      lastOutput = performance.now();
       if (stdout.length < STDOUT_MAX) stdout += chunk;
       if (!req.onStdoutLine) return;
       const lines = (partialLine + chunk).split("\n");
