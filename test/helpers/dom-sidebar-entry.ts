@@ -25,6 +25,10 @@ async function main() {
   const calls = { vault: 0, details: [] as string[], compared: [] as string[], listNotes: 0 };
   // The metadata cache has indexed L5 (startup: not yet).
   let indexed = false;
+  // Alt cannot be read (a torn database copy).
+  let failConnect = false;
+  // What Alt's store looks like on disk ("" = unknown).
+  let storeStamp = "";
   const source = {
     mode: "api",
     listNotes: async () => (calls.listNotes++, notes),
@@ -51,8 +55,9 @@ async function main() {
     modelCatalog: () => ({ claude: [], codex: { models: [], efforts: {} }, resolved: {} }),
     verifySourceFiles: () => [],
     verifyTargets: () => [{ path: L5, title: "L5", subject: "CSED311" }],
-    connectLocal: async () => ({ source, label: "Alt 연결됨", detail: "" }),
+    connectLocal: async () => (failConnect ? { source: null, label: "연결 안 됨", detail: "사본 실패" } : { source, label: "Alt 연결됨", detail: "" }),
     getLocalSource: () => source,
+    altStoreStamp: () => storeStamp,
     // The plugin reads lecture notes from the metadata cache.
     vaultLectureNotes: () => (calls.vault++, indexed ? [{ path: L5, title: "L5", subject: "CSED311", altLocalId: "L5-id", slideNote: true }] : []),
     localNoteStatus: (note: { id: string }, vault: Array<{ path: string; altLocalId?: string }>) => {
@@ -79,7 +84,7 @@ async function main() {
   const app = {
     vault: { getAbstractFileByPath: () => null },
     metadataCache: { on: (name: string, cb: (...a: unknown[]) => void) => (handlers[name]?.push(cb), {}) },
-    workspace: { openLinkText: async () => {} },
+    workspace: { openLinkText: async () => {}, on: () => ({}) },
   };
   const fire = (name: string, ...args: unknown[]) => handlers[name].forEach((cb) => cb(...args));
 
@@ -112,6 +117,61 @@ async function main() {
   log.push({ step: "resolved", chips: chips(), ...counts() });
   fire("resolved");
   log.push({ step: "resolved again", ...counts() });
+
+  // The refresh button reads the list again; a focus right after does not, a later one does.
+  const refresh = root.querySelector(".alt-to-obs-refresh") as HTMLButtonElement;
+  const before = calls.listNotes;
+  refresh.click();
+  await until("the refreshed list", () => calls.listNotes === before + 1 && items().length === 2);
+  window.dispatchEvent(new Event("focus"));
+  await sleep(50);
+  const afterFocus = calls.listNotes;
+  view.refreshedAt = 0;
+  window.dispatchEvent(new Event("focus"));
+  await until("the list after a late focus", () => calls.listNotes === before + 2 && items().length === 2);
+  await until("the details after the refreshes", () => !view.detailsLoop);
+  log.push({ step: "refresh", label: refresh.getAttribute("aria-label"), clicked: before + 1, afterFocus, chips: chips() });
+
+  // An automatic refresh leaves a subject being typed alone, and a failed one keeps the list.
+  (items().find((el) => el.textContent!.includes("L6")) as HTMLElement).click();
+  await until("L6's footer", () => !!root.querySelector(".alt-to-obs-note-footer input"));
+  const field = root.querySelector(".alt-to-obs-note-footer input") as HTMLInputElement;
+  const row = items().find((el) => el.textContent!.includes("L6"));
+  field.focus();
+  field.value = "CSED3";
+  field.dispatchEvent(new Event("input"));
+  const listed = calls.listNotes;
+  view.refreshedAt = 0;
+  window.dispatchEvent(new Event("focus"));
+  await until("the automatic refresh", () => calls.listNotes === listed + 1 && !view.refreshing);
+  await until("the details read again", () => !view.detailsLoop);
+  const typing = { sameField: root.querySelector(".alt-to-obs-note-footer input") === field, focused: document.activeElement === field, value: field.value, sameRow: items().find((el) => el.textContent!.includes("L6")) === row };
+  // Reading the database copy and the store's files unchanged: a focus copies nothing; a changed store is read.
+  (source as any).mode = "db";
+  storeStamp = "store-1";
+  refresh.click();
+  await until("the list from the database", () => calls.listNotes === listed + 2 && !view.refreshing);
+  view.refreshedAt = Date.now() - 60_000;
+  window.dispatchEvent(new Event("focus"));
+  await sleep(50);
+  const unchangedStore = calls.listNotes - (listed + 2);
+  storeStamp = "store-2";
+  window.dispatchEvent(new Event("focus"));
+  await until("the changed store", () => calls.listNotes === listed + 3 && !view.refreshing);
+  await until("the details of the changed store", () => !view.detailsLoop);
+  (source as any).mode = "api";
+  storeStamp = "";
+  // The button's refresh above drew the footer again: the field as it is now.
+  const fieldNow = root.querySelector(".alt-to-obs-note-footer input");
+  failConnect = true;
+  view.refreshedAt = 0;
+  window.dispatchEvent(new Event("focus"));
+  await until("the failed refresh", () => root.querySelector(".alt-to-obs-status-chip")!.textContent === "연결 안 됨");
+  log.push({ step: "automatic refresh", ...typing, unchangedStore, afterFailure: { items: items().length, sameField: !!fieldNow && root.querySelector(".alt-to-obs-note-footer input") === fieldNow } });
+  failConnect = false;
+  refresh.click();
+  await until("the list after the failure", () => root.querySelector(".alt-to-obs-status-chip")!.textContent === "Alt 연결됨" && !view.refreshing);
+  await until("the details after the failure", () => !view.detailsLoop);
 
   // The import's estimate for L5, from the list.
   const button = (scope: Element, text: string) => Array.from(scope.querySelectorAll("button")).find((b) => b.textContent === text) as HTMLButtonElement;

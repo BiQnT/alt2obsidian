@@ -8,7 +8,7 @@ import { OwnerVerifier } from "./altOwnership";
 import { AltLocalSource } from "./types";
 
 export * from "./types";
-export { altUserDataDir } from "./altPaths";
+export { altStoreStamp, altUserDataDir } from "./altPaths";
 export { inferSubject } from "./altRows";
 
 export interface ConnectResult {

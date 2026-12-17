@@ -22,7 +22,7 @@ import {
   TaskLLMSetting,
 } from "./types";
 import { AltPublicUrlSource } from "./sources/AltPublicUrlSource";
-import { AltLocalSource, altUserDataDir, connectAltLocal, ConnectResult, inferSubject, LectureBundle } from "./sources";
+import { AltLocalSource, altStoreStamp, altUserDataDir, connectAltLocal, ConnectResult, inferSubject, LectureBundle } from "./sources";
 import { alignLecture, buildAlignmentCheckPrompt, checkAlignmentWithLlm, LectureAlignment } from "./pipeline/alignment";
 import { layoutAlignmentText } from "./core/prep/pageLayout";
 import { computeSlideHash, normalizePageText } from "./core/slideHash";
@@ -347,6 +347,17 @@ export default class Alt2ObsPlugin extends Plugin {
       id: "open-sidebar",
       name: "Open sidebar",
       callback: () => this.activateSidebarView(),
+    });
+
+    this.addCommand({
+      id: "refresh-notes",
+      name: "Refresh Alt note list",
+      callback: async () => {
+        await this.activateSidebarView();
+        for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_SIDEBAR)) {
+          if (leaf.view instanceof Alt2ObsSidebarView) void leaf.view.refreshLocal();
+        }
+      },
     });
 
     this.addCommand({
@@ -717,6 +728,15 @@ export default class Alt2ObsPlugin extends Plugin {
   /** Alt's data folder: the settings override, else the platform default. */
   altUserData(): string {
     return this.data.settings.altDataDir.trim() || altUserDataDir();
+  }
+
+  /** What Alt's store looks like on disk now ("" when there is none): see altStoreStamp. */
+  altStoreStamp(): string {
+    try {
+      return altStoreStamp(this.altUserData());
+    } catch {
+      return "";
+    }
   }
 
   /**

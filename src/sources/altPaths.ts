@@ -125,3 +125,24 @@ export function pluginCacheDir(
   if (platform === "win32") return join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "alt2obsidian", "Cache");
   return join(env.XDG_CACHE_HOME || join(home, ".cache"), "alt2obsidian");
 }
+
+/**
+ * Size and modification time of the store a connect would read and of its
+ * -wal ("" when there is none): the same value twice means Alt wrote
+ * nothing in between, as far as the file system says (Windows may hold
+ * back both while Alt keeps the files open, so callers do not rely on it
+ * for long).
+ */
+export function altStoreStamp(userData: string): string {
+  const store = dbCandidates(userData)[0];
+  if (!store) return "";
+  const of = (p: string) => {
+    try {
+      const st = statSync(p);
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return "none";
+    }
+  };
+  return `${store.path}|${of(store.path)}|${of(`${store.path}-wal`)}`;
+}

@@ -1401,3 +1401,18 @@
 .alt-to-obs-chat-cite.is-time:hover {
   background: var(--background-modifier-active-hover);
 }
+
+.alt-to-obs-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.alt-to-obs-refresh.is-loading svg {
+  animation: alt-to-obs-spin 0.9s linear infinite;
+}
+@keyframes alt-to-obs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

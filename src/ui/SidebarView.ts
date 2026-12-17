@@ -23,6 +23,13 @@ interface LocalItem {
   pageCount?: number | null;
   status: LocalNoteStatus;
   el?: HTMLElement;
+  /** Details kept from before an automatic refresh: shown meanwhile, read again by the details loop. */
+  stale?: boolean;
+}
+
+/** The list line and the footer's heading show the same for both. */
+function sameNote(a: AltNoteSummary, b: AltNoteSummary): boolean {
+  return a.id === b.id && a.title === b.title && a.type === b.type && a.lectureDate === b.lectureDate && a.folderPath.join("\u0000") === b.folderPath.join("\u0000");
 }
 
 /** The estimate's "챗봇 브리프" row (2.1.0 spec 4.5): its call, or why it makes none. */
@@ -52,6 +59,11 @@ function formatLectureDate(date: string | null): string {
 }
 
 export const VIEW_TYPE_SIDEBAR = "alt2obsidian-sidebar";
+
+/** The list is read again on focus only when the last read is older than this. */
+const AUTO_REFRESH_MIN_MS = 15_000;
+/** An unchanged store skips the automatic refresh for at most this long. */
+const UNCHANGED_STORE_MAX_MS = 5 * 60_000;
 
 export class Alt2ObsSidebarView extends ItemView {
   private plugin: Alt2ObsPlugin;
@@ -94,6 +106,15 @@ export class Alt2ObsSidebarView extends ItemView {
   private busy = false;
   /** A lecture note's metadata changed since the statuses were read (see onOpen). */
   private statusesStale = false;
+  private refreshButtonEl: HTMLButtonElement | null = null;
+  /** A list refresh is running, and when the last one finished. */
+  private refreshing = false;
+  /** The most recent lecture's folder was opened (first list only: a folder the user closed stays closed). */
+  private openedRecent = false;
+  /** The store's stamp and the source kind of the list shown ("" before the first list). */
+  private listedStamp = "";
+  private listedMode = "";
+  private refreshedAt = 0;
 
   constructor(leaf: WorkspaceLeaf, plugin: Alt2ObsPlugin) {
     super(leaf);
@@ -150,7 +171,29 @@ export class Alt2ObsSidebarView extends ItemView {
         if (this.statusesStale) this.recheckStatuses();
       })
     );
+    // Alt writes new notes while Obsidian stays open: the list is read again
+    // when the window gets the focus back or this view is brought forward.
+    // The view's own window: a sidebar moved to a popout window follows that window's focus.
+    const watchFocus = (win: Window) => this.registerDomEvent(win, "focus", () => this.refreshIfOld());
+    watchFocus(this.containerEl.win);
+    this.register(this.containerEl.onWindowMigrated(watchFocus));
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        if (leaf === this.leaf) this.refreshIfOld();
+      })
+    );
     void this.refreshLocal();
+  }
+
+  /** Reads the list again without the "확인 중" state, unless it was just read, an import runs or the view is hidden. */
+  private refreshIfOld(): void {
+    if (this.busy || this.refreshing || Date.now() - this.refreshedAt < AUTO_REFRESH_MIN_MS) return;
+    if (!this.containerEl.isShown()) return;
+    // Reading from the database copy and the store's files are as they were: nothing new to copy.
+    // Not trusted for long: Windows may not update a file's size and time while Alt holds it open.
+    const stamp = this.plugin.altStoreStamp();
+    if (this.listedMode === "db" && stamp && stamp === this.listedStamp && Date.now() - this.refreshedAt < UNCHANGED_STORE_MAX_MS) return;
+    void this.refreshLocal(true);
   }
 
   // ---- header, tabs, Alt connection ----
@@ -159,9 +202,14 @@ export class Alt2ObsSidebarView extends ItemView {
     const head = container.createDiv({ cls: "alt-to-obs-head" });
     const row = head.createDiv({ cls: "alt-to-obs-head-row" });
     row.createDiv({ cls: "alt-to-obs-head-title", text: "Alt2Obs" });
-    this.statusChipEl = row.createEl("button", { cls: "alt-to-obs-status-chip", text: "Alt 확인 중..." });
+    const right = row.createDiv({ cls: "alt-to-obs-head-actions" });
+    this.statusChipEl = right.createEl("button", { cls: "alt-to-obs-status-chip", text: "Alt 확인 중..." });
     this.statusChipEl.setAttr("aria-label", "Alt 연결 다시 확인");
     this.statusChipEl.addEventListener("click", () => void this.refreshLocal());
+    this.refreshButtonEl = right.createEl("button", { cls: "clickable-icon alt-to-obs-refresh" });
+    setIcon(this.refreshButtonEl, "refresh-cw");
+    this.refreshButtonEl.setAttr("aria-label", "Alt 노트 목록 새로고침");
+    this.refreshButtonEl.addEventListener("click", () => void this.refreshLocal());
     this.statusDetailEl = head.createDiv({ cls: "alt-to-obs-muted alt-to-obs-status-detail" });
     this.statusDetailEl.hide();
     const tabs = head.createDiv({ cls: "alt-to-obs-tabs" });
@@ -209,10 +257,14 @@ export class Alt2ObsSidebarView extends ItemView {
     this.footerEl.hide();
   }
 
-  /** Reconnect (API, else database copy) and reload the note list. */
-  async refreshLocal(): Promise<void> {
+  /** Reconnect (API, else database copy) and reload the note list. `quiet`: the status chip keeps its text meanwhile. */
+  async refreshLocal(quiet = false): Promise<void> {
     const gen = ++this.loadGeneration;
-    this.setConnection("Alt 확인 중...", "busy", "");
+    this.refreshing = true;
+    // Taken before the copy: a write during the copy makes the next check differ.
+    const stamp = this.plugin.altStoreStamp();
+    this.refreshButtonEl?.addClass("is-loading");
+    if (!quiet) this.setConnection("Alt 확인 중...", "busy", "");
     let result;
     try {
       result = await this.plugin.connectLocal();
@@ -220,30 +272,61 @@ export class Alt2ObsSidebarView extends ItemView {
       result = { source: null, label: "연결 안 됨", detail: e instanceof Error ? e.message : String(e) };
     }
     if (gen !== this.loadGeneration) return;
+    this.refreshing = false;
+    this.refreshedAt = Date.now();
+    this.refreshButtonEl?.removeClass("is-loading");
     const kind = result.source ? result.source.mode : "none";
     this.setConnection(result.label, kind, result.detail);
-    this.items = [];
+    // An automatic refresh that fails keeps the list it had: only the status says so.
+    const keep = quiet && this.items.length > 0;
     if (!result.source) {
+      if (keep) return;
+      this.items = [];
       this.renderList("Alt 노트를 읽지 못했습니다. Alt를 실행한 뒤 상태 표시를 눌러 다시 확인하거나, URL 붙여넣기 탭을 쓰세요.");
       this.renderFooter();
       return;
     }
+    const before = this.items;
+    let next: LocalItem[];
     try {
       const notes = await result.source.listNotes();
       if (gen !== this.loadGeneration) return;
       this.vaultNotes = this.plugin.vaultLectureNotes();
-      this.items = notes.map((note) => ({ note, status: this.plugin.localNoteStatus(note, this.vaultNotes) }));
-      if (this.expanded.size === 0 && this.items.length > 0) {
-        // Open the folder of the most recent lecture, like the mockup.
-        const recent = [...this.items].sort((a, b) => (b.note.lectureDate ?? "").localeCompare(a.note.lectureDate ?? ""))[0];
-        this.expanded.add(this.groupKey(recent.note));
-      }
+      // An automatic refresh shows what it knew about a note until the details loop has read it again.
+      const known = new Map((quiet ? before : []).map((it) => [it.note.id, it]));
+      next = notes.map((note) => {
+        const prev = known.get(note.id);
+        if (!prev?.details) return { note, status: this.plugin.localNoteStatus(note, this.vaultNotes) };
+        const status = this.plugin.localNoteStatus(note, this.vaultNotes, prev.details.slidesTitle);
+        const sameImport = status.kind === "imported" && prev.status.kind === "imported" && status.path === prev.status.path;
+        return { note, status: sameImport ? prev.status : status, details: prev.details, pageCount: prev.pageCount, stale: true };
+      });
     } catch (e) {
+      if (keep) return;
+      this.items = [];
       this.renderList(`노트 목록을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
-    this.renderList();
-    this.renderFooter();
+    this.items = next;
+    this.listedStamp = stamp;
+    this.listedMode = result.source.mode;
+    if (!this.openedRecent && next.length > 0) {
+      // Once: open the folder of the most recent lecture, like the mockup.
+      this.openedRecent = true;
+      const recent = [...next].sort((a, b) => (b.note.lectureDate ?? "").localeCompare(a.note.lectureDate ?? ""))[0];
+      this.expanded.add(this.groupKey(recent.note));
+    }
+    // An automatic refresh draws again only what changed, so a subject being typed keeps its field.
+    const unchanged = quiet && next.length === before.length && next.every((it, i) => sameNote(it.note, before[i].note) && !!it.stale === !!before[i].details);
+    if (unchanged) {
+      next.forEach((it, i) => {
+        it.el = before[i].el;
+        if (JSON.stringify(it.status) !== JSON.stringify(before[i].status)) this.fillItem(it);
+      });
+    } else this.renderList();
+    const selected = next.find((it) => it.note.id === this.selectedId);
+    const was = before.find((it) => it.note.id === this.selectedId);
+    if (!(quiet && selected?.stale && was && sameNote(selected.note, was.note))) this.renderFooter();
     void this.loadDetails();
   }
 
@@ -383,9 +466,11 @@ export class Alt2ObsSidebarView extends ItemView {
     for (const it of this.items) {
       if (gen !== this.loadGeneration) return;
       if (!this.expanded.has(this.groupKey(it.note)) && !(this.searchInput?.value ?? "").trim() && it.note.id !== this.selectedId) continue;
-      if (it.details) continue;
+      if (it.details && !it.stale) continue;
+      const shown = it.stale ? JSON.stringify([it.details, it.pageCount, it.status]) : null;
       try {
         it.details = await source.noteDetails(it.note.id);
+        it.stale = false;
         if (it.details.pdfPath) it.pageCount = await this.plugin.localPdfPageCount(it.details.pdfPath);
         if (it.status.kind === "new") it.status = this.plugin.localNoteStatus(it.note, this.vaultNotes, it.details.slidesTitle);
         if (it.status.kind === "imported" && it.details.pdfPath) {
@@ -399,10 +484,15 @@ export class Alt2ObsSidebarView extends ItemView {
           if (gen === this.loadGeneration) void this.refreshLocal();
           return;
         }
+        // Another refresh replaced the source under this scan: the scan it started reads the rest.
+        if (this.plugin.getLocalSource() !== source) return;
         console.warn("[Alt2Obs] note details failed:", e);
+        it.stale = false;
         it.details = { hasSlides: false, slidesTitle: null, pdfPath: null, transcriptMinutes: null, timestamps: false };
       }
       if (gen !== this.loadGeneration) return;
+      // Read again after an automatic refresh and the same as shown: nothing to draw.
+      if (shown !== null && shown === JSON.stringify([it.details, it.pageCount, it.status])) continue;
       this.fillItem(it);
       if (it.note.id === this.selectedId) this.renderFooter();
     }
@@ -633,9 +723,11 @@ export class Alt2ObsSidebarView extends ItemView {
           // metadataCache updates asynchronously: record the link locally too.
           const v = this.vaultNotes.find((n) => n.path === candidate.path);
           if (v) v.altLocalId = it.note.id;
-          it.status = { kind: "imported", path: candidate.path, changed: null };
-          it.details = undefined;
-          this.fillItem(it);
+          // The list may have been read again while the question was open.
+          const cur = this.items.find((x) => x.note.id === it.note.id) ?? it;
+          cur.status = { kind: "imported", path: candidate.path, changed: null };
+          cur.details = undefined;
+          this.fillItem(cur);
           this.renderFooter();
           this.showSuccess("노트를 연결했습니다.");
         } catch (e) {

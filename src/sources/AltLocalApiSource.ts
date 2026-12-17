@@ -282,7 +282,8 @@ export class AltLocalApiSource implements AltLocalSource {
   private async componentsWithPaths(id: string): Promise<ComponentRow[]> {
     const components = await this.components(id);
     const slides = pickSlides(components);
-    if (slides && !slides.file_path && slides.file_ref_id && this.openPathDb) {
+    // A closed source opens no database copy: nobody would close it (a request that was in flight at close()).
+    if (slides && !slides.file_path && slides.file_ref_id && this.openPathDb && !this.closed) {
       if (!this.pathMemo.has(id)) {
         let path: string | null = null;
         try {
@@ -303,7 +304,10 @@ export class AltLocalApiSource implements AltLocalSource {
     return detailsFromComponents(await this.componentsWithPaths(id));
   }
 
+  private closed = false;
+
   close(): void {
+    this.closed = true;
     this.pathDb?.close?.();
     this.pathDb = null;
   }

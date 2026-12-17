@@ -95,11 +95,11 @@ Select the book icon in the ribbon (**Alt 강의 가져오기**, import an Alt l
 The status chip at the top shows how the plugin reaches Alt:
 
 - `Alt 연결됨 · 로컬 API` (connected, local API): Alt (0.18 or older) is running and the plugin reads it through Alt's local API.
-- `Alt 실행 중 · DB 읽기` (Alt running, reading the database): Alt 0.19.0 or later is running. From that version Alt's local API serves notes only to Alt Pro accounts, so the plugin reads a private copy of Alt's database for every account. A copy older than 30 seconds is made again right before a lecture is imported. If a lecture you just finished recording is missing from the list, select the status chip to refresh.
+- `Alt 실행 중 · DB 읽기` (Alt running, reading the database): Alt 0.19.0 or later is running. From that version Alt's local API serves notes only to Alt Pro accounts, so the plugin reads a private copy of Alt's database for every account. A copy older than 30 seconds is made again right before a lecture is imported. The list is read again when you come back to the Obsidian window or bring the sidebar forward (once the last read is 15 seconds old). If a lecture you just finished recording is still missing, select the refresh button next to the status chip, or run **Refresh Alt note list** from the command palette.
 - `Alt 꺼짐 · DB 읽기` (Alt closed, reading the database): the plugin reads a private copy of Alt's database. This also shows while Alt runs if its local API cannot be used.
 - `연결 안 됨` (not connected), with the reason below it.
 
-Select the chip to check again. The list groups lectures by Alt folder and has a search box. Each lecture shows its title, a status chip, a kind chip, the date, the slide count and the transcript length.
+Select the chip or the refresh button next to it to check again. The list groups lectures by Alt folder and has a search box. Each lecture shows its title, a status chip, a kind chip, the date, the slide count and the transcript length.
 
 Status chips:
 
